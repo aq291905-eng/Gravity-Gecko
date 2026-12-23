@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Gravity Gecko</title>
+<script src="https://game-cdn.poki.com/scripts/v2/poki-sdk.js"></script>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#17324d;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const sdk=window.PokiSDK;
+let W,H,S,dpr,state='menu',busy=false,muted=false,ac=null;
+let p,obs,flies,dist,bonus,speed,next,revived,safe,overAt=0,t=0,best=0,buttons=[];
+try{best=+localStorage.getItem('gg_best')||0}catch(e){}
+
+function resize(){
+  dpr=Math.min(devicePixelRatio||1,2);
+  cv.width=innerWidth*dpr;cv.height=innerHeight*dpr;
+  S=Math.min(cv.width/640,cv.height/360);
+  W=cv.width/S;H=cv.height/S;
+}
+addEventListener('resize',resize);resize();
+
+function beep(f,d,type){
+  if(muted||!ac)return;
+  const o=ac.createOscillator(),v=ac.createGain();
+  o.type=type||'square';o.frequency.value=f;
+  v.gain.setValueAtTime(.05,ac.currentTime);
+  v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(v);v.connect(ac.destination);o.start();o.stop(ac.currentTime+d);
+}
+
+function reset(){
+  p={y:104,vy:0,dir:1};obs=[];flies=[];dist=0;bonus=0;speed=240;next=500;revived=false;safe=0;
+}
+const score=()=>Math.floor(dist/20)+bonus;
+
+function play(){
+  state='play';
+  sdk&&sdk.gameplayStart();
+}
+function die(){
+  state='over';overAt=t;beep(110,.4,'sawtooth');
+  sdk&&sdk.gameplayStop();
+  if(score()>best){best=score();try{localStorage.setItem('gg_best',best)}catch(e){}}
+}
+function retry(){
+  if(busy)return;
+  const go=()=>{busy=false;reset();play()};
+  if(!sdk)return go();
+  busy=true;
+  const was=muted;
+  sdk.commercialBreak(()=>{muted=true}).then(()=>{muted=was;go()},()=>{muted=was;go()});
+}
+function revive(){
+  if(busy||!sdk)return;
+  busy=true;
+  const was=muted;
+  const done=ok=>{
+    busy=false;muted=was;
+    if(ok){revived=true;obs=[];next=400;safe=1.5;play()}
+  };
+  sdk.rewardedBreak(()=>{muted=true}).then(done,()=>done(false));
+}
+function flip(){
+  p.dir*=-1;beep(p.dir>0?330:520,.08);
+}
+
+function action(x,y){
+  if(busy)return;
+  if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}
+  if(ac&&ac.state==='suspended')ac.resume();
+  const b=buttons.find(b=>x!==undefined&&Math.abs(x-b.x)<b.w/2&&Math.abs(y-b.y)<b.h/2);
+  if(b)return b.fn();
+  if(state==='menu'){play();flip()}
+  else if(state==='play')flip();
+  else if(state==='pause')play();
+  else if(t-overAt>.6&&x===undefined)retry();
+}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();action(e.clientX*dpr/S,e.clientY*dpr/S)});
+addEventListener('keydown',e=>{
+  if(['Space','ArrowUp','ArrowDown'].includes(e.code)){e.preventDefault();if(!e.repeat)action()}
+  if(e.code==='KeyM')muted=!muted;
+  if(e.code==='Escape'||e.code==='KeyP')pause();
+});
+addEventListener('wheel',e=>e.preventDefault(),{passive:false});
+addEventListener('contextmenu',e=>e.preventDefault());
+function pause(){if(state==='play'){state='pause';sdk&&sdk.gameplayStop()}}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+
+function update(dt){
+  speed=Math.min(520,speed+6*dt);
+  const move=speed*dt;dist+=move;next-=move;safe-=dt;
+  p.vy=Math.max(-800,Math.min(800,p.vy+3600*p.dir*dt));
+  p.y+=p.vy*dt;
+  if(Math.abs(p.y)>104){p.y=104*Math.sign(p.y);p.vy=0}
+  if(next<=0){
+    const side=Math.random()<.5?1:-1,h=45+Math.random()*60,w=26+Math.random()*30;
+    obs.push({x:W+60,side,h,w});
+    flies.push({x:W+60+w/2+speed*.35,y:(Math.random()-.5)*150});
+    next=speed*(.65+Math.random()*.45);
+  }
+  const px=W*.2;
+  for(const o of obs){
+    o.x-=move;
+    const top=o.side>0?120-o.h:-120,bot=top+o.h;
+    if(safe<=0&&px+12>o.x+3&&px-12<o.x+o.w-3&&p.y+12>top+4&&p.y-12<bot-4)return die();
+  }
+  for(const f of flies){
+    f.x-=move;
+    if(Math.hypot(f.x-px,f.y-p.y)<26){f.got=true;bonus+=10;beep(880,.1,'triangle')}
+  }
+  obs=obs.filter(o=>o.x>-80);
+  flies=flies.filter(f=>!f.got&&f.x>-20);
+}
+
+function box(x,y,w,h,c,r){g.fillStyle=c;g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r||0):g.rect(x,y,w,h);g.fill()}
+function dot(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+function text(s,x,y,size,c){g.fillStyle=c||'#fff';g.font='900 '+size+'px "Trebuchet MS",sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(s,x,y)}
+function button(label,x,y,w,c,fn){
+  box(x-w/2,y-24,w,48,c,14);text(label,x,y,20,'#17324d');
+  buttons.push({x,y,w,h:48,fn});
+}
+
+function draw(){
+  buttons=[];
+  g.setTransform(S,0,0,S,0,0);
+  const cx=W/2,cy=H/2,px=W*.2;
+  g.fillStyle='#17324d';g.fillRect(0,0,W,H);
+  for(let i=0;i<Math.ceil(W/90)+2;i++){
+    const x=i*90-(dist*.3%90);
+    box(x,cy-120,44,240,'#1d3e5c');
+  }
+  g.fillStyle='#3fa66b';g.fillRect(0,0,W,cy-120);g.fillRect(0,cy+120,W,H);
+  box(0,cy-126,W,6,'#a6e36e');box(0,cy+120,W,6,'#a6e36e');
+  for(const o of obs){
+    const y=o.side>0?cy+120-o.h:cy-120;
+    box(o.x,y,o.w,o.h,'#ff6b5e',8);
+    box(o.x+5,o.side>0?y+5:y+o.h-10,o.w-10,5,'#ffd0c9',2);
+  }
+  for(const f of flies){
+    const y=cy+f.y,flap=Math.sin(t*30)*3;
+    dot(f.x-6,y-4-flap,5,'#bfe9ff');dot(f.x+6,y-4-flap,5,'#bfe9ff');dot(f.x,y,5,'#ffd93d');
+  }
+  g.save();g.translate(px,cy+p.y);g.scale(1,p.dir);
+  if(safe>0&&Math.sin(t*25)>0)g.globalAlpha=.3;
+  g.strokeStyle='#ffd93d';g.lineWidth=7;g.lineCap='round';
+  g.beginPath();g.moveTo(-12,4);g.quadraticCurveTo(-34,8,-32,-6+Math.sin(t*12)*5);g.stroke();
+  const leg=Math.sin(t*22)*5;
+  box(-12+leg,8,7,8,'#e0a800',3);box(6-leg,8,7,8,'#e0a800',3);
+  box(-16,-8,32,20,'#ffd93d',10);dot(12,-6,11,'#ffd93d');dot(15,-10,5,'#fff');dot(17,-10,2.5,'#17324d');
+  g.restore();
+
+  text(score(),cx,cy-150,30);
+  button(muted?'🔇':'🔊',W-36,32,48,'#fff',()=>{muted=!muted});
+  if(state==='menu'){
+    text('Gravity Gecko',cx,cy-58,48,'#ffd93d');
+    text('Tap or press Space to flip gravity',cx,cy,20);
+    text('Dodge red blocks, catch flies. Best '+best,cx,cy+34,16,'#bfe9ff');
+  }else if(state==='pause'){
+    text('Paused',cx,cy-20,40);text('Tap to continue',cx,cy+25,18);
+  }else if(state==='over'){
+    g.fillStyle='rgba(10,25,40,.75)';g.fillRect(0,0,W,H);
+    text('Splat!',cx,cy-90,44,'#ff6b5e');
+    text('Score '+score()+'   Best '+best,cx,cy-40,22);
+    if(t-overAt>.6){
+      button('Play again',cx,cy+20,220,'#ffd93d',retry);
+      if(!revived&&sdk)button('▶ Watch ad to continue',cx,cy+80,260,'#a6e36e',revive);
+    }
+  }
+}
+
+let last=0;
+function loop(ms){
+  const dt=Math.min((ms-last)/1000,1/30);last=ms;t+=dt;
+  if(state==='play')update(dt);
+  draw();requestAnimationFrame(loop);
+}
+
+let started=false;
+function start(){
+  if(started)return;started=true;
+  sdk&&sdk.gameLoadingFinished();
+  requestAnimationFrame(loop);
+}
+reset();
+if(sdk)sdk.init().then(start,start);
+setTimeout(start,sdk?3000:0);
+</script>
+</body>
+</html>
